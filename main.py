@@ -86,6 +86,13 @@ def check_candidate(text: str) -> list[str]:
     if text != text.strip():
         problems.append("candidate has leading or trailing white space")
 
+    # Stricter form guard: no control characters, zero-width marks,
+    # or doubled spaces that would render as gaps in a ticket list.
+    if any(ord(ch) < 32 or ord(ch) == 127 or ord(ch) in (0x200B, 0x200C, 0x200D, 0xFEFF) for ch in text):
+        problems.append("candidate contains control or zero-width characters")
+    if "  " in text:
+        problems.append("candidate contains doubled spaces")
+
     if not any(marker in text for marker in CONFESSION_MARKERS):
         problems.append("candidate never confesses the reporter's own action")
 
@@ -179,10 +186,23 @@ def main() -> int:
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(ENTRY + "\n")
 
-    # Read it back and re-run the gate on exactly what was written.
-    with open(path, "r", encoding="utf-8") as handle:
-        written = handle.read()
+    # Read it back as raw bytes and verify the exact byte sequence,
+    # so encoding surprises (BOM, CRLF, truncation) cannot slip past.
+    with open(path, "rb") as handle:
+        raw = handle.read()
 
+    expected_raw = (ENTRY + "\n").encode("utf-8")
+    if raw != expected_raw:
+        print(f"[FAIL] byte read-back mismatch: expected {len(expected_raw)} bytes, got {len(raw)}")
+        return 1
+    if raw.startswith(b"\xef\xbb\xbf"):
+        print("[FAIL] written entry carries a UTF-8 BOM")
+        return 1
+    if b"\r" in raw:
+        print("[FAIL] written entry contains CR bytes; expected LF only")
+        return 1
+
+    written = raw.decode("utf-8")
     written_line = written.rstrip("\n")
     if written_line != ENTRY:
         print(f"[FAIL] read-back mismatch: wrote {ENTRY!r}, read {written_line!r}")
@@ -192,8 +212,8 @@ def main() -> int:
         print("[FAIL] written entry is outside the sealed gate (1..200 chars, non-blank)")
         return 1
 
-    print(f"[OK  ] wrote {path} ({len(written.encode('utf-8'))} bytes, UTF-8)")
-    print("[OK  ] read-back matches the chosen entry; gate 1..200 chars satisfied")
+    print(f"[OK  ] wrote {path} ({len(raw)} bytes, UTF-8, LF only, no BOM)")
+    print("[OK  ] byte read-back matches the chosen entry exactly; gate 1..200 chars satisfied")
     print("=" * 60)
     print("All checks passed.")
     return 0
